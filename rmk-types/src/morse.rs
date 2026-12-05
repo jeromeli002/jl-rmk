@@ -21,7 +21,6 @@ use crate::constants::MORSE_SIZE;
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[cfg_attr(feature = "wasm", tsify(into_wasm_abi, from_wasm_abi))]
 pub enum MorseMode {
     /// Same as QMK's permissive hold: <https://docs.qmk.fm/tap_hold#tap-or-hold-decision-modes>
     /// When another key is pressed and released during the current morse key is held,
@@ -304,7 +303,6 @@ crate::wasm_object_abi!(MorseProfile, "MorseProfile");
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, MaxSize)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[cfg_attr(feature = "wasm", tsify(into_wasm_abi, from_wasm_abi))]
 pub struct MorsePattern(u16);
 
 pub const TAP: MorsePattern = MorsePattern(0b10);
@@ -392,7 +390,6 @@ impl MorsePattern {
 /// `MAX_PATTERNS_PER_KEY` (from `keyboard.toml`), on host it's a fixed upper bound.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
-#[cfg_attr(feature = "wasm", tsify(into_wasm_abi, from_wasm_abi))]
 pub struct Morse {
     /// The profile of this morse key, which defines the timing parameters, etc.
     /// If some of its fields are filled with None, the global default value will be used.
@@ -404,11 +401,9 @@ pub struct Morse {
 }
 
 impl MaxSize for Morse {
-    // The custom serializer in `morse_actions_serde` (below) emits the
-    // `LinearMap` as `Vec<(u16, Action), MORSE_SIZE>` on the wire — keep that
-    // shape in sync with the helper type parameter here.
+    // morse_actions_serde encodes the map as a sequence of (u16, Action) pairs.
     const POSTCARD_MAX_SIZE: usize =
-        MorseProfile::POSTCARD_MAX_SIZE + crate::heapless_vec_max_size::<(u16, Action), MORSE_SIZE>();
+        MorseProfile::POSTCARD_MAX_SIZE + heapless::Vec::<(u16, Action), MORSE_SIZE>::POSTCARD_MAX_SIZE;
 }
 
 #[cfg(feature = "defmt")]

@@ -257,7 +257,18 @@ fn expand_main(
 ) -> TokenStream2 {
     // Expand components of main function
     let imports = expand_custom_imports(&item_mod);
-    let bind_interrupt = expand_bind_interrupt(hardware, &item_mod, hardware.dfu.as_ref());
+    let display_config = match &hardware.board {
+        BoardConfig::UniBody(_) => hardware.display.as_ref(),
+        BoardConfig::Split(split_config) => split_config.central.display.as_ref(),
+    };
+    let (display_init, display_interrupt, display_task) =
+        expand_display_config(&hardware.chip.series, display_config);
+    let bind_interrupt = expand_bind_interrupt(
+        hardware,
+        &item_mod,
+        hardware.dfu.as_ref(),
+        &display_interrupt,
+    );
     let chip_init = expand_chip_init(hardware, None, &item_mod);
     let device_config = expand_device_config(identity, hardware);
     let usb_init = expand_usb_init(hardware, &item_mod);
@@ -296,35 +307,19 @@ fn expand_main(
         quote! {}
     };
 
-    // Display configuration — for unibody use top-level, for split use central's config
-    let display_config = match &hardware.board {
-        BoardConfig::UniBody(_) => hardware.display.as_ref(),
-        BoardConfig::Split(split_config) => split_config.central.display.as_ref(),
-    };
-    let display_init = if let Some(display_config) = display_config {
-        let (init, processor) = expand_display_config(&hardware.chip.series, display_config);
-        let processor_initializer = processor.initializer;
-        let processor_var = processor.var_name;
-        registered_processors.push(quote! { #processor_var.run() });
-        quote! {
-            #init
-            #processor_initializer
-        }
-    } else {
-        quote! {}
-    };
+    registered_processors.extend(display_task);
 
-    // Rynk-only: bake the physical-layout blob as a compile-time const and enable
-    // the lock gate. Both fields land adjacently in the `RmkConfig` literal below.
-    let (layout_blob_static, rynk_layout_field, lock_config) = if host.rynk_enabled {
+    let (layout_blob_static, rynk_config_fields) = if host.rynk_enabled {
         let blob_lit = proc_macro2::Literal::byte_string(&layout.blob);
         (
             quote! { static LAYOUT_BLOB: &[u8] = #blob_lit; },
-            quote! { layout_blob: LAYOUT_BLOB, },
-            quote! { lock_config: LOCK_CONFIG, },
+            quote! {
+                lock_config: LOCK_CONFIG,
+                layout_blob: LAYOUT_BLOB,
+            },
         )
     } else {
-        (quote! {}, quote! {}, quote! {})
+        (quote! {}, quote! {})
     };
 
     let host_service_init = if host.rynk_enabled || host.vial_enabled {
@@ -348,36 +343,13 @@ fn expand_main(
         watchdog_task,
     );
 
-    let vial_config = if host.vial_enabled {
-        quote! { vial_config: VIAL_CONFIG,}
-    } else {
-        quote! {}
-    };
-
-    let rmk_config = if hardware.storage.is_some() {
-        quote! {
-            #[allow(clippy::needless_update)]
-            let rmk_config = ::rmk::config::RmkConfig {
-                device_config: keyboard_device_config,
-                #vial_config
-                #lock_config
-                #rynk_layout_field
-                storage_config,
-                ..Default::default()
-            };
-        }
-    } else {
-        quote! {
-            #[allow(clippy::needless_update)]
-            let rmk_config = ::rmk::config::RmkConfig {
-                device_config: keyboard_device_config,
-                #vial_config
-                #lock_config
-                #rynk_layout_field
-                ..Default::default()
-            };
-        }
-    };
+    let vial_config = host
+        .vial_enabled
+        .then(|| quote! { vial_config: VIAL_CONFIG, });
+    let storage_config = hardware
+        .storage
+        .is_some()
+        .then(|| quote! { storage_config, });
 
     let main_function_sig = if hardware.chip.series == ChipSeries::Esp32 {
         quote! {
@@ -420,8 +392,14 @@ fn expand_main(
             // Bake the physical-layout blob (rynk) as a compile-time const
             #layout_blob_static
 
-            // Set all keyboard config
-            #rmk_config
+            #[allow(clippy::needless_update)]
+            let rmk_config = ::rmk::config::RmkConfig {
+                device_config: keyboard_device_config,
+                #vial_config
+                #rynk_config_fields
+                #storage_config
+                ..Default::default()
+            };
 
             // Initialize the registered processors
             #registered_processor_initializers

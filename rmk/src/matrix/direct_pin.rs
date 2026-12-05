@@ -1,22 +1,17 @@
 use embassy_time::Timer;
-use embedded_hal;
-use embedded_hal::digital::InputPin;
 use rmk_macro::input_device;
 #[cfg(feature = "async_matrix")]
-use {
-    core::future::pending, embassy_futures::select::select_array, embassy_time::Instant,
-    embedded_hal_async::digital::Wait,
-};
+use {core::future::pending, embassy_futures::select::select_array, embassy_time::Instant};
 
-use super::{KeyState, MatrixTrait};
-use crate::debounce::{DebounceState, DebouncerTrait};
+use super::MatrixTrait;
+use crate::debounce::{DebounceState, DebouncerTrait, KeyState};
+use crate::driver::gpio::MatrixInputPin;
 use crate::event::KeyboardEvent;
 
 /// DirectPinMartex only has input pins.
 #[input_device(publish = KeyboardEvent)]
 pub struct DirectPinMatrix<
-    #[cfg(feature = "async_matrix")] In: Wait + InputPin,
-    #[cfg(not(feature = "async_matrix"))] In: InputPin,
+    In: MatrixInputPin,
     D: DebouncerTrait<ROW, COL>,
     const ROW: usize,
     const COL: usize,
@@ -28,7 +23,7 @@ pub struct DirectPinMatrix<
     direct_pins: [[Option<In>; COL]; ROW],
     /// Debouncer
     debouncer: D,
-    /// Key state matrix
+    /// Pressed state for each key
     key_states: [[KeyState; COL]; ROW],
     /// Start scanning — used by async-matrix wait gating only.
     #[cfg(feature = "async_matrix")]
@@ -40,8 +35,7 @@ pub struct DirectPinMatrix<
 }
 
 impl<
-    #[cfg(not(feature = "async_matrix"))] In: InputPin,
-    #[cfg(feature = "async_matrix")] In: Wait + InputPin,
+    In: MatrixInputPin,
     D: DebouncerTrait<ROW, COL>,
     const ROW: usize,
     const COL: usize,
@@ -65,8 +59,7 @@ impl<
 }
 
 impl<
-    #[cfg(not(feature = "async_matrix"))] In: InputPin,
-    #[cfg(feature = "async_matrix")] In: Wait + InputPin,
+    In: MatrixInputPin,
     D: DebouncerTrait<ROW, COL>,
     const ROW: usize,
     const COL: usize,
@@ -106,13 +99,13 @@ impl<
 
                         if let DebounceState::Debounced = debounce_state {
                             self.key_states[row_idx][col_idx].toggle_pressed();
-                            let key_state = self.key_states[row_idx][col_idx];
+                            let pressed = self.key_states[row_idx][col_idx].pressed;
 
                             self.scan_pos = (row_idx, col_idx);
                             return KeyboardEvent::key(
                                 (row_idx + ROW_OFFSET) as u8,
                                 (col_idx + COL_OFFSET) as u8,
-                                key_state.pressed,
+                                pressed,
                             );
                         }
 
@@ -133,8 +126,7 @@ impl<
 }
 
 impl<
-    #[cfg(not(feature = "async_matrix"))] In: InputPin,
-    #[cfg(feature = "async_matrix")] In: Wait + InputPin,
+    In: MatrixInputPin,
     D: DebouncerTrait<ROW, COL>,
     const ROW: usize,
     const COL: usize,

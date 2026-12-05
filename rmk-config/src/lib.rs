@@ -329,6 +329,9 @@ pub(crate) struct RmkConstantsConfig {
     /// Default debounce time in ms
     #[serde_inline_default(20)]
     pub debounce_time: u16,
+    /// Delay between complete normal-matrix scans in microseconds; zero only yields.
+    #[serde_inline_default(1000)]
+    pub matrix_scan_interval_us: u32,
     /// Report channel size
     #[serde_inline_default(16)]
     pub report_channel_size: usize,
@@ -469,6 +472,7 @@ impl Default for RmkConstantsConfig {
             max_macros: 32,
             macro_space_size: 256,
             debounce_time: 20,
+            matrix_scan_interval_us: 1000,
             report_channel_size: 16,
             vial_channel_size: 4,
             flash_channel_size: 4,
@@ -643,6 +647,8 @@ pub(crate) struct KeyboardInfo {
     pub vendor_id: u16,
     /// Product id
     pub product_id: u16,
+    /// Preserve the TOML type to reject implicit integer conversions.
+    pub device_version: Option<toml::Value>,
     /// Manufacturer
     pub manufacturer: Option<String>,
     /// Product name, if not set, it will use `name` as default
@@ -1111,11 +1117,20 @@ pub enum SplitConnection {
     Serial,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitSide {
+    Left,
+    Right,
+}
+
 /// Configurations for split keyboards
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SplitConfig {
     pub connection: SplitConnection,
+    /// Physical side of the central for left/right BLE battery reporting.
+    pub central_side: Option<SplitSide>,
     pub central: SplitBoardConfig,
     pub peripheral: Vec<SplitBoardConfig>,
 }
@@ -1185,6 +1200,8 @@ pub struct SplitBoardConfig {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SerialConfig {
+    /// Actively drive PIO UART RX high at 2 mA (enabled by default).
+    pub pio_uart_drive_rx_high: Option<bool>,
     pub instance: String,
     pub tx_pin: String,
     pub rx_pin: String,
@@ -1293,6 +1310,13 @@ pub struct JoystickConfig {
     pub transform: Vec<Vec<i16>>,
     pub bias: Vec<i16>,
     pub resolution: u16,
+}
+
+impl JoystickConfig {
+    /// An omitted ID is the joystick's index on its own board.
+    pub fn device_id(&self, index: usize) -> u8 {
+        self.id.unwrap_or(index as u8)
+    }
 }
 
 /// PMW3610 optical mouse sensor configuration
@@ -1531,6 +1555,12 @@ pub struct I2cConfig {
     /// 7-bit I2C address. Defaults to 0x3C when omitted.
     #[serde(default = "default_i2c_address")]
     pub address: u8,
+    pub tx_dma: Option<String>,
+    pub rx_dma: Option<String>,
+    pub tx_dma_irq: Option<String>,
+    pub rx_dma_irq: Option<String>,
+    pub event_irq: Option<String>,
+    pub error_irq: Option<String>,
 }
 
 const fn default_i2c_address() -> u8 {

@@ -25,12 +25,11 @@ use rmk_types::modifier::ModifierCombination;
 
 use crate::MAX_AUTO_MOUSE_LAYERS;
 use crate::config::AutoMouseLayerConfig;
-use crate::core_traits::Runnable;
+use crate::core_traits::{Processor, Runnable};
 use crate::event::{
     ActionEvent, Axis, AxisValType, EventSubscriber, LayerChangeEvent, PointingEvent, SubscribableEvent,
 };
 use crate::keymap::KeyMap;
-use crate::processor::Processor;
 
 /// [`Runnable`] for the auto mouse layer task.
 ///
@@ -73,21 +72,13 @@ impl<'a, 'k> AutoMouseLayerRunner<'a, 'k> {
             let mut config = config;
             config.threshold = config.threshold.max(1);
             any_action_event_configured |= config.deactivate_on_key || config.reset_timeout_on_key;
-            let device_id = config.device_id;
-            if entries
-                .push(EntryState {
-                    config,
-                    self_activated: false,
-                    deadline: None,
-                    overlap_warned: false,
-                })
-                .is_err()
-            {
-                warn!(
-                    "auto_mouse_layer: too many entries configured (max {}); entry for device_id {:?} is dropped",
-                    MAX_AUTO_MOUSE_LAYERS, device_id
-                );
-            }
+            // Each config adds at most one entry, and both vectors have the same capacity.
+            let _ = entries.push(EntryState {
+                config,
+                self_activated: false,
+                deadline: None,
+                overlap_warned: false,
+            });
         }
         Self {
             keymap,
