@@ -5,13 +5,13 @@ use std::collections::HashMap;
 use quote::{format_ident, quote};
 use rmk_config::resolved::Behavior;
 use rmk_config::resolved::behavior::{
-    AutoMouseLayer, Combos, Forks, MacroOperation, Macros, Morse, MorseActionPair, MorseKey,
-    MorseProfile, OneShot,
+    AutoMouseLayer, Combos, Forks, KeyGroup, KeyGroupItem, MacroOperation, Macros, Morse,
+    MorseActionPair, MorseKey, MorseProfile,
 };
 
 use super::action_parser::{
-    SetterTable, expand_profile, expand_profile_name, get_key_with_alias, parse_action, parse_key,
-    parse_name_list, sorted_profile_names,
+    SetterTable, expand_profile, expand_profile_name, parse_action, parse_key, parse_name_list,
+    sorted_profile_names,
 };
 
 fn expand_tri_layer(tri_layer: &Option<[u8; 3]>) -> proc_macro2::TokenStream {
@@ -42,32 +42,6 @@ fn expand_one_shot(one_shot_timeout_ms: &Option<u64>) -> proc_macro2::TokenStrea
     }
 }
 
-fn expand_one_shot_modifiers(one_shot_modifiers: &Option<OneShot>) -> proc_macro2::TokenStream {
-    let default = quote! { ::core::default::Default::default() };
-
-    match one_shot_modifiers {
-        Some(one_shot_modifier) => {
-            let activate_on_keypress = match one_shot_modifier.activate_on_keypress {
-                Some(value) => quote! { activate_on_keypress: #value, },
-                None => quote! {},
-            };
-            let quick_release = match one_shot_modifier.quick_release {
-                Some(value) => quote! { quick_release: #value, },
-                None => quote! {},
-            };
-
-            quote! {
-                ::rmk::config::OneShotModifiersConfig {
-                    #activate_on_keypress
-                    #quick_release
-                    ..Default::default()
-                }
-            }
-        }
-        None => default,
-    }
-}
-
 fn expand_morse_action_pair(
     action_pair: &MorseActionPair,
     profiles: &Option<HashMap<String, MorseProfile>>,
@@ -85,22 +59,6 @@ fn expand_morse_action_pair(
     }
     let action = parse_key(action_pair.action.to_owned(), profiles);
     quote! { (rmk::types::morse::MorsePattern::from_u16(#pattern), #action.to_action()) }
-}
-
-fn expand_morse_actions(
-    actions: &[MorseActionPair],
-    profiles: &Option<HashMap<String, MorseProfile>>,
-) -> proc_macro2::TokenStream {
-    if !actions.is_empty() {
-        let action_pair_def = actions
-            .iter()
-            .map(|action_pair| expand_morse_action_pair(action_pair, profiles));
-        quote! {
-            actions: ::rmk::heapless::LinearMap::from_iter([#(#action_pair_def),*]),
-        }
-    } else {
-        quote! {}
-    }
 }
 
 /// Statements filling `behavior_config.morse` in place.
@@ -243,13 +201,12 @@ fn expand_morses(
                 panic!("\n❌ keyboard.toml: `morse_actions` cannot be used together with `tap_actions`, `hold_actions`, `tap`, `hold`, `hold_after_tap`, or `double_tap`.");
             }
 
-            let actions_def = expand_morse_actions(morse_actions, profiles);
+            let actions = morse_actions.iter().map(|pair| expand_morse_action_pair(pair, profiles));
 
             quote! {
                 ::rmk::types::morse::Morse {
                     profile: #profile,
-                    #actions_def
-                    ..Default::default()
+                    actions: ::rmk::heapless::LinearMap::from_iter([#(#actions),*]),
                 }
             }
 
@@ -444,6 +401,44 @@ fn expand_forks(
     }
 }
 
+pub(crate) fn expand_key_group(group: &KeyGroup) -> proc_macro2::TokenStream {
+    if group.builtins.is_empty() && group.items.is_empty() {
+        return quote! { ::rmk::types::key_group::KeyGroup::empty() };
+    }
+    if group.items.is_empty() && group.builtins.as_slice() == ["MOUSE"] {
+        return quote! { ::rmk::types::key_group::KeyGroup::mouse() };
+    }
+
+    let mut builtins = group.builtins.iter().map(|const_name| {
+        let ident = format_ident!("{const_name}");
+        quote! { ::rmk::types::key_group::BuiltinKeyGroup::#ident }
+    });
+    let builtin_expr = match builtins.next() {
+        Some(first) => builtins.fold(first, |acc, next| quote! { #acc.union(#next) }),
+        None => quote! { ::rmk::types::key_group::BuiltinKeyGroup::EMPTY },
+    };
+
+    let custom_items = group.items.iter().map(|item| match item {
+        KeyGroupItem::Pos { row, col } => quote! {
+            ::rmk::types::key_group::KeyGroupItem::Pos(::rmk::types::key_position::KeyPos { row: #row, col: #col })
+        },
+        KeyGroupItem::Action(action) => {
+            let action = parse_action(action);
+            quote! {
+                ::rmk::types::key_group::KeyGroupItem::Action(#action)
+            }
+        }
+    });
+
+    quote! {
+        {
+            static GROUP: ::rmk::types::key_group::KeyGroup =
+                ::rmk::types::key_group::KeyGroup::from_array(#builtin_expr, [#(#custom_items),*]);
+            &GROUP
+        }
+    }
+}
+
 fn expand_auto_mouse_layer(auto_mouse_layer: &[AutoMouseLayer]) -> proc_macro2::TokenStream {
     if auto_mouse_layer.is_empty() {
         return quote! { ::core::default::Default::default() };
@@ -457,17 +452,8 @@ fn expand_auto_mouse_layer(auto_mouse_layer: &[AutoMouseLayer]) -> proc_macro2::
             None => quote! { ::core::option::Option::None },
         };
         let deactivate_on_key = cfg.deactivate_on_key;
+        let deactivate_except = expand_key_group(&cfg.deactivate_except);
         let reset_timeout_on_key = cfg.reset_timeout_on_key;
-        let exception_idents: Vec<_> = cfg
-            .extra_mouse_keys
-            .iter()
-            .map(|k| get_key_with_alias(k.clone()))
-            .collect();
-        let exception_tokens = exception_idents.iter().map(|ident| {
-            quote! {
-                ::rmk::types::keycode::KeyCode::Hid(::rmk::types::keycode::HidKeyCode::#ident)
-            }
-        });
         quote! {
             ::rmk::config::AutoMouseLayerConfig {
                 device_id: #device_id,
@@ -475,7 +461,7 @@ fn expand_auto_mouse_layer(auto_mouse_layer: &[AutoMouseLayer]) -> proc_macro2::
                 timeout: ::embassy_time::Duration::from_millis(#timeout_ms),
                 threshold: #threshold,
                 deactivate_on_key: #deactivate_on_key,
-                extra_mouse_keys: &[#(#exception_tokens),*],
+                deactivate_except: #deactivate_except,
                 reset_timeout_on_key: #reset_timeout_on_key,
             }
         }
@@ -494,12 +480,34 @@ pub(crate) fn expand_behavior_config(behavior: &Behavior) -> proc_macro2::TokenS
 
     let tri_layer = expand_tri_layer(&behavior.tri_layer);
     let one_shot = expand_one_shot(&behavior.one_shot_timeout_ms);
-    let one_shot_modifiers = expand_one_shot_modifiers(&behavior.one_shot_modifiers);
+    let activate_on_keypress = behavior.one_shot_modifiers.activate_on_keypress;
+    let quick_release = behavior.one_shot_modifiers.quick_release;
     let combos = expand_combos(&behavior.combos, &profiles);
     let macros = expand_macros(&behavior.macros);
     let forks = expand_forks(&behavior.forks, &profiles);
     let morse = expand_morse(&behavior.morse);
     let auto_mouse_layer = expand_auto_mouse_layer(&behavior.auto_mouse_layer);
+    let mouse_key = if let Some(cfg) = &behavior.mouse_key {
+        let args = [
+            ("initial_speed", cfg.initial_speed),
+            ("max_speed", cfg.max_speed),
+            ("acceleration_time_ms", cfg.acceleration_time_ms),
+            ("scroll_speed", cfg.scroll_speed),
+        ]
+        .map(|(field, value)| match value {
+            Some(n) => quote! { #n },
+            None => {
+                let field = format_ident!("{field}");
+                quote! { MouseKeyConfig::DEFAULT.#field() }
+            }
+        });
+        quote! { const {
+            use ::rmk::config::MouseKeyConfig;
+            MouseKeyConfig::new(#(#args),*)
+        } }
+    } else {
+        quote! { ::rmk::config::MouseKeyConfig::DEFAULT }
+    };
 
     // Filled in place: a struct literal with `..Default::default()` builds the whole
     // config, combo table included, as stack temporaries in the main task's poll frame.
@@ -507,8 +515,12 @@ pub(crate) fn expand_behavior_config(behavior: &Behavior) -> proc_macro2::TokenS
         let mut behavior_config = ::rmk::config::BehaviorConfig::default();
         behavior_config.tri_layer = #tri_layer;
         behavior_config.one_shot = #one_shot;
-        behavior_config.one_shot_modifiers = #one_shot_modifiers;
+        behavior_config.one_shot_modifiers = ::rmk::config::OneShotModifiersConfig {
+            activate_on_keypress: #activate_on_keypress,
+            quick_release: #quick_release,
+        };
         behavior_config.keyboard_macros = #macros;
+        behavior_config.mouse_key = #mouse_key;
         behavior_config.auto_mouse_layer = #auto_mouse_layer;
         #combos
         #forks
@@ -551,5 +563,50 @@ mod tests {
     #[should_panic(expected = "empty segment")]
     fn parse_state_combination_rejects_doubled_separator() {
         let _ = parse_state_combination("CapsLock || MouseBtn1");
+    }
+
+    #[test]
+    fn expand_key_group_handles_builtin_action_and_pos() {
+        let tokens = expand_key_group(&KeyGroup {
+            builtins: vec!["MOUSE", "LEFT_HAND"],
+            items: vec![
+                KeyGroupItem::Action("MO(2)".into()),
+                KeyGroupItem::Pos { row: 3, col: 2 },
+            ],
+        })
+        .to_string();
+        assert!(tokens.contains("from_array"), "{tokens}");
+        assert!(tokens.contains("BuiltinKeyGroup :: MOUSE"), "{tokens}");
+        assert!(tokens.contains("BuiltinKeyGroup :: LEFT_HAND"), "{tokens}");
+        assert!(tokens.contains("Action :: LayerOn (2u8)"), "{tokens}");
+        assert!(
+            tokens.contains("KeyPos { row : 3u8 , col : 2u8 }"),
+            "{tokens}"
+        );
+
+        let builtin_only = expand_key_group(&KeyGroup {
+            builtins: vec!["ALPHA", "NUMBER"],
+            items: vec![],
+        })
+        .to_string();
+        assert!(builtin_only.contains("from_array"), "{builtin_only}");
+        assert!(
+            builtin_only.contains("BuiltinKeyGroup :: ALPHA"),
+            "{builtin_only}"
+        );
+        assert!(
+            builtin_only.contains("BuiltinKeyGroup :: NUMBER"),
+            "{builtin_only}"
+        );
+
+        let empty = expand_key_group(&KeyGroup::default()).to_string();
+        assert!(empty.contains("KeyGroup :: empty"), "{empty}");
+
+        let mouse = expand_key_group(&KeyGroup {
+            builtins: vec!["MOUSE"],
+            items: vec![],
+        })
+        .to_string();
+        assert!(mouse.contains("KeyGroup :: mouse"), "{mouse}");
     }
 }

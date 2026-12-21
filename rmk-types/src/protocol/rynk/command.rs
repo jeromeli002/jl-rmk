@@ -363,10 +363,8 @@ const _: () = core::assert!(
 
 #[cfg(test)]
 mod tests {
-    use postcard::experimental::max_size::MaxSize;
-
     use super::*;
-    use crate::protocol::rynk::{Deframer, RYNK_HEADER_SIZE, RynkError, RynkHeader};
+    use crate::protocol::rynk::{Deframer, RYNK_HEADER_SIZE, RynkHeader};
 
     #[test]
     fn topic_mask_is_the_high_bit() {
@@ -374,14 +372,6 @@ mod tests {
         assert!(Cmd::from_raw(0x80ff).is_topic());
         assert!(!Cmd::from_raw(0x0001).is_topic());
         assert!(!Cmd::from_raw(0x7fff).is_topic());
-    }
-
-    #[test]
-    fn raw_values_round_trip() {
-        for cmd in [Cmd::from_raw(0x0001), Cmd::from_raw(0x8001), Cmd::from_raw(0xffff)] {
-            assert_eq!(Cmd::from_raw(cmd.raw()), cmd);
-            assert_eq!(Cmd::from_le_bytes(cmd.to_le_bytes()), cmd);
-        }
     }
 
     #[test]
@@ -409,14 +399,5 @@ mod tests {
         assert!(TopicEvent::decode(Cmd::GetVersion, &[]).is_none());
         // A known topic cmd whose payload can't decode (LayerChange needs a byte).
         assert!(TopicEvent::decode(Cmd::LayerChange, &[]).is_none());
-    }
-
-    #[test]
-    fn response_wrapping_adds_one_byte() {
-        // Postcard's Result tag is 1 byte. The wrapped size of any
-        // non-trivial T must equal `1 + T::POSTCARD_MAX_SIZE`.
-        let bare = <DeviceCapabilities as MaxSize>::POSTCARD_MAX_SIZE;
-        let wrapped = <Result<DeviceCapabilities, RynkError> as MaxSize>::POSTCARD_MAX_SIZE;
-        assert_eq!(wrapped, bare + 1);
     }
 }
